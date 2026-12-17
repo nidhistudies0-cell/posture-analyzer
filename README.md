@@ -20,7 +20,9 @@ python3 -m http.server 8765 --directory web
 # then open http://localhost:8765        (add ?demo to start the demo straight away)
 ```
 
-Because it's a static site, it can be hosted as-is on GitHub Pages, Netlify or Vercel.
+**Live demo:** https://nidhistudies0-cell.github.io/posture-analyzer/ (or [run the demo mode](https://nidhistudies0-cell.github.io/posture-analyzer/?demo) without a camera)
+
+Every push to `main` that touches `web/` redeploys it to GitHub Pages (see `.github/workflows/pages.yml`).
 
 | File | Purpose |
 |---|---|
