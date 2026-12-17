@@ -1,0 +1,174 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Posture Analyzer — Real-time form coach</title>
+  <meta name="description" content="Real-time exercise form and posture analysis in the browser, powered by MediaPipe Pose." />
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%23338ced'/><circle cx='16' cy='8' r='3' fill='white'/><path d='M16 12v9M10 15l6 2 6-2M16 21l-4 6M16 21l4 6' stroke='white' stroke-width='2.4' stroke-linecap='round' fill='none'/></svg>" />
+  <link rel="stylesheet" href="css/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="8"/><circle cx="16" cy="8" r="3"/><path d="M16 12v9M10 15l6 2 6-2M16 21l-4 6M16 21l4 6"/></svg>
+      <div>
+        <div class="brand-name">Posture Analyzer</div>
+        <div class="brand-sub">Real-time form coach · MediaPipe Pose</div>
+      </div>
+    </div>
+
+    <div class="segmented" role="tablist" aria-label="Mode">
+      <button role="tab" data-mode="GYM" class="active" aria-selected="true">Workout</button>
+      <button role="tab" data-mode="SITTING" aria-selected="false">Desk posture</button>
+    </div>
+
+    <div class="topbar-right">
+      <span id="engineStatus" class="engine-status"><span class="dot"></span><span class="txt">Idle</span></span>
+      <button id="soundBtn" class="icon-btn" title="Rep sound" aria-pressed="true">
+        <svg viewBox="0 0 24 24"><path d="M4 9v6h4l5 4V5L8 9H4z"/><path class="wave" d="M16 8.5a4.5 4.5 0 0 1 0 7M18.5 6a8 8 0 0 1 0 12"/></svg>
+      </button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <!-- ── left: exercise picker ─────────────────────────────── -->
+    <aside class="sidebar">
+      <div class="side-title" id="sideTitle">Exercises</div>
+      <nav id="exerciseList" class="exercise-list" aria-label="Exercises"></nav>
+      <div class="shortcuts">
+        <div class="side-title">Shortcuts</div>
+        <dl>
+          <div><dt><kbd>A</kbd><kbd>D</kbd></dt><dd>Prev / next exercise</dd></div>
+          <div><dt><kbd>R</kbd></dt><dd>Reset set</dd></div>
+          <div><dt><kbd>↵</kbd></dt><dd>Finish &amp; log set</dd></div>
+          <div><dt><kbd>S</kbd></dt><dd>Switch mode</dd></div>
+          <div><dt><kbd>Space</kbd></dt><dd>Pause / resume</dd></div>
+        </dl>
+      </div>
+    </aside>
+
+    <!-- ── centre: live view + charts ────────────────────────── -->
+    <main class="main">
+      <section class="card stage-card">
+        <div class="stage-head">
+          <div>
+            <h1 id="exName">Squats</h1>
+            <p id="exMeta" class="muted"></p>
+          </div>
+          <div class="stage-actions">
+            <button id="pauseBtn" class="btn" disabled>Pause</button>
+            <button id="resetBtn" class="btn" disabled>Reset</button>
+            <button id="finishBtn" class="btn primary" disabled>Finish set</button>
+          </div>
+        </div>
+
+        <div class="stage" id="stage">
+          <video id="video" playsinline muted></video>
+          <canvas id="overlay"></canvas>
+
+          <div class="hud hud-tl">
+            <span id="statusPill" class="pill" hidden></span>
+            <span id="stagePill" class="chip" hidden></span>
+          </div>
+          <div class="hud hud-tr">
+            <span id="fps" class="chip mono" hidden></span>
+            <span id="demoBadge" class="chip warn-chip" hidden>Demo · simulated skeleton</span>
+          </div>
+          <div id="alertBanner" class="alert-banner" hidden role="alert"></div>
+          <div id="visHint" class="vis-hint" hidden>Step back so the tracked joints are fully in frame</div>
+
+          <div id="emptyState" class="empty">
+            <div class="empty-icon">
+              <svg viewBox="0 0 48 48" aria-hidden="true"><circle cx="24" cy="10" r="4"/><path d="M24 15v13M15 20l9 3 9-3M24 28l-6 10M24 28l6 10"/></svg>
+            </div>
+            <h2>Start a session</h2>
+            <p class="muted">Your video never leaves this device — pose detection runs locally in the browser.</p>
+            <div class="empty-actions">
+              <button id="camBtn" class="btn primary lg">Start camera</button>
+              <label class="btn lg">Analyze a video file<input id="fileInput" type="file" accept="video/*" hidden /></label>
+              <button id="demoBtn" class="btn ghost lg">Run demo</button>
+            </div>
+            <p id="emptyError" class="error" hidden></p>
+          </div>
+          <div id="loading" class="loading" hidden><div class="spinner"></div><span>Loading pose model…</span></div>
+        </div>
+
+        <div class="tip-row">
+          <span class="tip-label">Form tip</span><span id="exTip"></span>
+          <span class="tip-view"><span class="muted">Camera:</span> <span id="exView"></span></span>
+        </div>
+      </section>
+
+      <section class="charts">
+        <div class="card chart-card">
+          <div class="card-head">
+            <h3>Form score · last 60 s</h3>
+            <span class="muted small">0–100, higher is closer to ideal angles</span>
+          </div>
+          <div id="scoreChart" class="chart"></div>
+        </div>
+        <div class="card chart-card">
+          <div class="card-head">
+            <h3>Form per rep</h3>
+            <span class="muted small" id="repChartSub">Average score during each rep</span>
+          </div>
+          <div id="repChart" class="chart"></div>
+        </div>
+      </section>
+    </main>
+
+    <!-- ── right: live stats + history ───────────────────────── -->
+    <aside class="panel">
+      <section class="card stats-card">
+        <div class="hero">
+          <div>
+            <div class="hero-label" id="heroLabel">Reps</div>
+            <div class="hero-value mono" id="heroValue">0</div>
+            <div class="hero-sub muted" id="heroSub">Stage: —</div>
+          </div>
+          <div class="ring" id="ring">
+            <svg viewBox="0 0 120 120">
+              <circle class="ring-track" cx="60" cy="60" r="50"/>
+              <circle class="ring-fill" id="ringFill" cx="60" cy="60" r="50"/>
+            </svg>
+            <div class="ring-text">
+              <div class="ring-value mono" id="ringValue">—</div>
+              <div class="ring-label">Form</div>
+            </div>
+          </div>
+        </div>
+        <div class="joints-head"><h3>Joint angles</h3><span class="muted small"><span class="legend-band"></span>good range <span class="legend-tick"></span>ideal</span></div>
+        <div id="joints" class="joints"><p class="muted small">Waiting for a pose…</p></div>
+      </section>
+
+      <section class="card history-card">
+        <div class="card-head">
+          <h3>Session history</h3>
+          <button id="clearHistory" class="link-btn">Clear</button>
+        </div>
+        <div class="tiles">
+          <div class="tile"><div class="tile-value mono" id="tReps">0</div><div class="tile-label">Total reps</div></div>
+          <div class="tile"><div class="tile-value mono" id="tSets">0</div><div class="tile-label">Sets logged</div></div>
+          <div class="tile"><div class="tile-value mono" id="tForm">—</div><div class="tile-label">Avg form</div></div>
+          <div class="tile"><div class="tile-value mono" id="tTime">0m</div><div class="tile-label">Time active</div></div>
+        </div>
+        <div class="card-head sub"><h4>Reps per day · last 7 days</h4></div>
+        <div id="weekChart" class="chart small-chart"></div>
+        <div class="table-wrap">
+          <table class="history">
+            <thead><tr><th>Exercise</th><th class="num">Reps</th><th class="num">Form</th><th class="num">Time</th></tr></thead>
+            <tbody id="historyBody"></tbody>
+          </table>
+          <p id="historyEmpty" class="muted small empty-hist">No sets yet. Press <kbd>↵</kbd> or “Finish set” to log one.</p>
+        </div>
+      </section>
+    </aside>
+  </div>
+
+  <div id="tooltip" class="tooltip" hidden></div>
+  <div id="toast" class="toast" hidden></div>
+
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>

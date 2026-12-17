@@ -4,6 +4,35 @@ A real-time posture analysis tool powered by **MediaPipe** and **OpenCV** that t
 
 ---
 
+## 🖥️ Web Dashboard (new)
+
+A browser-based dashboard version lives in [`web/`](web/). It runs MediaPipe Pose **entirely in the browser** (nothing to install, video never leaves the device) and uses the same angle thresholds, rep logic and form scoring as the Python app.
+
+- Live camera view with skeleton overlay, tracked joints colored by posture status, and angle labels
+- Rep counter, smoothed form-score ring, and per-joint angle meters showing the good range and ideal angle
+- Form score over the last 60 s, plus a form score for every rep
+- Session history saved in the browser: sets logged, total reps, average form, reps per day
+- Desk posture mode with time-upright percentage
+- Works with a webcam, an uploaded video file, or a built-in **demo mode** (a simulated skeleton, useful when presenting without a camera)
+
+```bash
+python3 -m http.server 8765 --directory web
+# then open http://localhost:8765        (add ?demo to start the demo straight away)
+```
+
+Because it's a static site, it can be hosted as-is on GitHub Pages, Netlify or Vercel.
+
+| File | Purpose |
+|---|---|
+| `web/js/engine.js` | JS port of `angle_utils.py`, `classifier.py` and the exercise router in `main.py` |
+| `web/js/app.js` | Camera/video handling, MediaPipe, overlay drawing, dashboard state |
+| `web/js/charts.js` | Small dependency-free SVG charts |
+| `web/js/demo.js` | Synthetic squatting skeleton for demo mode |
+
+> If you change thresholds in `classifier.py`, update `THRESHOLDS` in `web/js/engine.js` too.
+
+---
+
 ## Features
 
 - **10 Gym Exercises** — Squats, Push Ups, Pull Ups, Jumping Jacks, Russian Twists, Lunges, Plank, Bicep Curls, Shoulder Press, Deadlift
