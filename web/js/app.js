@@ -226,7 +226,7 @@ function loop() {
   }
   if (now - app.lastSample > 250) {
     app.lastSample = now;
-    if (reading) app.series.push({ ts: now, v: reading.score });
+    if (reading && !reading.calibrating) app.series.push({ ts: now, v: reading.score });
     app.series = app.series.filter((p) => now - p.ts <= 60000);
   }
   if (now - app.lastUi > 100) { app.lastUi = now; updateUi(reading); }
@@ -237,6 +237,7 @@ function loop() {
 
 function trackSet(r, now) {
   const s = app.set;
+  if (r.calibrating) { s.lastTs = null; return; }   // calibration frames don't count
   if (s.start == null) s.start = now;
   s.scores.push(r.score);
   if (s.lastTs != null) {
@@ -313,18 +314,25 @@ function draw(lms, r, w, h) {
   // angle labels at each tracked joint
   ctx.font = `600 ${Math.round(17 * s)}px ui-monospace, Menlo, monospace`;
   ctx.textBaseline = "middle";
+  const placed = [];
   for (const jt of r.joints) {
     const [x, y] = P(jt.at);
     ctx.fillStyle = jt.status ? STATUS_COLOR[jt.status] : "#efefef";
     ctx.beginPath(); ctx.arc(x, y, 9 * s, 0, Math.PI * 2); ctx.fill();
     ctx.strokeStyle = "#0d0f12"; ctx.lineWidth = 2.5 * s; ctx.stroke();
-    const text = `${jt.name} ${Math.round(jt.angle)}°`;
+    const text = `${jt.name} ${Math.round(jt.angle)}${jt.unit ?? "°"}`;
     const tw = ctx.measureText(text).width;
-    const bx = x + 16 * s, by = y - 15 * s, bw = tw + 16 * s, bh = 30 * s;
+    const bw = tw + 16 * s, bh = 30 * s;
+    let bx = x + 16 * s, by = y - 15 * s;
+    if (bx + bw > w) bx = x - 16 * s - bw;                 // keep inside the frame
+    // stack labels that would overlap an earlier one
+    const hits = (b) => placed.some((q) => bx < q.x + q.w && bx + bw > q.x && by < q.y + q.h && by + bh > q.y);
+    for (let i = 0; i < 6 && hits(); i++) by += bh + 6 * s;
+    placed.push({ x: bx, y: by, w: bw, h: bh });
     ctx.fillStyle = "rgba(13,15,18,0.85)";
     roundRect(bx, by, bw, bh, 8 * s); ctx.fill();
     ctx.fillStyle = "#efefef";
-    ctx.fillText(text, bx + 8 * s, y);
+    ctx.fillText(text, bx + 8 * s, by + bh / 2);
   }
 }
 function roundRect(x, y, w, h, r) {
@@ -346,8 +354,8 @@ function updateUi(r) {
   }
   pill.className = `pill ${r.status}`;
   pill.innerHTML = `<span class="ico">${STATUS_ICON[r.status]}</span>${r.label}`;
-  stage.hidden = !r.stage;
-  stage.innerHTML = `Stage <b>${r.stage ?? ""}</b>`;
+  stage.hidden = !(r.view || r.stage);
+  stage.innerHTML = r.view ? `View <b>${r.view}</b>` : `Stage <b>${r.stage ?? ""}</b>`;
   $("alertBanner").hidden = !r.alert;
   if (r.alert) $("alertBanner").innerHTML = `<span>⚠</span>${r.alert}`;
   $("visHint").hidden = !r.lowVisibility || !!r.alert;
@@ -364,7 +372,7 @@ function renderHero(r) {
     $("heroLabel").textContent = "Time upright";
     const pct = app.set.totalMs ? Math.round((app.set.goodMs / app.set.totalMs) * 100) : null;
     $("heroValue").textContent = pct == null ? "—" : `${pct}%`;
-    $("heroSub").textContent = app.set.totalMs ? `of ${fmtTime(app.set.totalMs / 1000)} tracked` : "Sit side-on to the camera";
+    $("heroSub").textContent = app.set.totalMs ? `of ${fmtTime(app.set.totalMs / 1000)} tracked` : "Face the camera or sit side-on";
   } else if (ex.timed) {
     $("heroLabel").textContent = "Hold time";
     $("heroValue").textContent = fmtTime(r?.hold || 0);
@@ -374,7 +382,7 @@ function renderHero(r) {
     $("heroValue").textContent = engine.reps;
     $("heroSub").textContent = `Stage: ${r?.stage ?? "—"}`;
   }
-  if (!r) {
+  if (!r || r.calibrating) {
     $("ringValue").textContent = "—";
     ringFill.style.strokeDashoffset = C;
     ringFill.style.stroke = "";
@@ -391,19 +399,21 @@ function renderHero(r) {
 function renderJoints(r) {
   const box = $("joints");
   if (!r) { box.innerHTML = `<p class="muted small">${app.running ? "Waiting for a pose…" : "Start a session to see live joint angles."}</p>`; return; }
-  const pct = (v) => `${(Math.max(0, Math.min(180, v)) / 180) * 100}%`;
   box.innerHTML = r.joints.map((jt) => {
-    const t = jt.key && THRESHOLDS[jt.key];
-    const band = t ? `<div class="meter-band" style="left:${pct(t.good[0])};width:calc(${pct(t.good[1])} - ${pct(t.good[0])})"></div>` : "";
+    const max = jt.max ?? 180, unit = jt.unit ?? "°";
+    const pct = (v) => `${(Math.max(0, Math.min(max, v)) / max) * 100}%`;
+    const good = jt.good ?? (jt.key && THRESHOLDS[jt.key]?.good);
+    const band = good ? `<div class="meter-band" style="left:${pct(good[0])};width:calc(${pct(Math.min(max, good[1]))} - ${pct(good[0])})"></div>` : "";
     const tag = jt.status ? `<span class="status-tag ${jt.status}">${{ good: "Good", adjust: "Adjust", bad: "Off", moving: "Moving" }[jt.status]}</span>` : "";
-    const target = t ? `target ${t.good[0]}–${t.good[1]}°` : `ideal ${jt.ideal}°`;
+    const target = !good ? `ideal ${jt.ideal}${unit}`
+      : good[1] >= max ? `target ≥ ${good[0]}${unit}` : good[0] <= 0 ? `target ≤ ${good[1]}${unit}` : `target ${good[0]}–${good[1]}${unit}`;
     return `<div class="joint">
       <div class="joint-top">
         <span class="joint-name">${jt.name}</span>
-        <span class="joint-val">${tag}<span class="joint-ideal">${target}</span><span class="joint-angle">${Math.round(jt.angle)}°</span></span>
+        <span class="joint-val">${tag}<span class="joint-ideal">${target}</span><span class="joint-angle">${Math.round(jt.angle)}${unit}</span></span>
       </div>
       <div class="meter">${band}<div class="meter-ideal" style="left:${pct(jt.ideal)}"></div><div class="meter-marker" style="left:${pct(jt.angle)}"></div></div>
-      <div class="meter-scale"><span>0°</span><span>90°</span><span>180°</span></div>
+      <div class="meter-scale"><span>0${unit}</span><span>${max / 2}${unit}</span><span>${max}${unit}</span></div>
     </div>`;
   }).join("");
 }

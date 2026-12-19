@@ -95,7 +95,7 @@ export const sittingScore = (neck, spine) =>
 
 // ── exercise catalogue (from launcher.py) ───────────────────────────────────
 // L = MediaPipe Pose landmark indices
-const L = { ear: 7, lSh: 11, rSh: 12, lEl: 13, lWr: 15, lHip: 23, rHip: 24, lKnee: 25, rKnee: 26, lAnk: 27, rAnk: 28 };
+const L = { nose: 0, rEar: 8, ear: 7, lSh: 11, rSh: 12, lEl: 13, lWr: 15, lHip: 23, rHip: 24, lKnee: 25, rKnee: 26, lAnk: 27, rAnk: 28 };
 
 export const EXERCISES = [
   { id: "SQUATS", name: "Squats", muscles: "Quads · Glutes · Hamstrings", tip: "Keep knees over toes, hips back.", view: "Side or front" },
@@ -111,7 +111,9 @@ export const EXERCISES = [
 ];
 
 export const SITTING = {
-  id: "SITTING", name: "Desk Posture", muscles: "Neck · Spine", tip: "Face sideways to the camera, ears over shoulders.", view: "Side",
+  id: "SITTING", name: "Desk Posture", muscles: "Neck · Spine · Shoulders",
+  tip: "Front or side view is detected automatically. Facing the camera, sit tall for 2 s to calibrate (Reset recalibrates).",
+  view: "Front or side (auto)",
 };
 
 // A joint reading: { name, angle, ideal, key?, at (landmark idx) }
@@ -274,20 +276,113 @@ const HANDLERS = {
       segments: [[L.rSh, L.rHip], [L.rHip, L.rKnee], [L.rKnee, L.rAnk]],
     };
   },
-  SITTING(p, s) {
-    const neck = calculateAngle(p(L.ear), p(L.lSh), p(L.lHip));
-    const spine = calculateAngle(p(L.lSh), p(L.lHip), p(L.lKnee));
-    const ns = classify(neck, "neck"), ss = classify(spine, "spine");
-    const status = ns === "bad" || ss === "bad" ? "bad" : ns === "adjust" || ss === "adjust" ? "adjust" : "good";
-    const label = { bad: "HUNCHING DETECTED", adjust: "ADJUST POSTURE", good: "SITTING WELL" }[status];
-    s.stage = status === "good" ? "UPRIGHT" : "SLOUCHING";
-    return {
-      status, label, rep: false, score: sittingScore(neck, spine),
-      joints: [j("Neck", neck, 165, L.lSh, "neck"), j("Spine", spine, 165, L.lHip, "spine")],
-      segments: [[L.ear, L.lSh], [L.lSh, L.lHip], [L.lHip, L.lKnee]],
-    };
+  SITTING(p, s, now, lm) {
+    // ── which way is the user facing? ──
+    // Facing the camera the shoulders are wide apart compared with the
+    // nose-to-shoulder height; side-on they overlap. Smoothed + hysteresis.
+    const lS = p(L.lSh), rS = p(L.rSh), nose = p(L.nose);
+    const shW = Math.hypot(lS[0] - rS[0], lS[1] - rS[1]);
+    const neckH = Math.max(1, (lS[1] + rS[1]) / 2 - nose[1]);
+    const ratio = shW / neckH;
+    s.viewRatio = s.viewRatio == null ? ratio : s.viewRatio * 0.85 + ratio * 0.15;
+    const prevView = s.view;
+    if (s.view !== "FRONT" && s.viewRatio > 1.1) s.view = "FRONT";
+    else if (s.view !== "SIDE" && s.viewRatio < 0.7) s.view = "SIDE";
+    else s.view ||= s.viewRatio >= 0.9 ? "FRONT" : "SIDE";
+    if (s.view !== prevView) { s.calib = []; s.baseline = null; }           // re-calibrate on every switch
+
+    return s.view === "FRONT" ? sittingFront(p, s, now) : sittingSide(p, s);
   },
 };
+
+// Side view: the original ear-shoulder-hip and shoulder-hip-knee angles.
+function sittingSide(p, s) {
+  // use whichever side of the body is closer to the camera
+  const right = (s.lm?.[L.rSh]?.visibility ?? 0) > (s.lm?.[L.lSh]?.visibility ?? 0);
+  const ear = right ? L.rEar : L.ear, sh = right ? L.rSh : L.lSh, hip = right ? L.rHip : L.lHip, knee = right ? L.rKnee : L.lKnee;
+  const neck = calculateAngle(p(ear), p(sh), p(hip));
+  const spine = calculateAngle(p(sh), p(hip), p(knee));
+  const ns = classify(neck, "neck"), ss = classify(spine, "spine");
+  const status = ns === "bad" || ss === "bad" ? "bad" : ns === "adjust" || ss === "adjust" ? "adjust" : "good";
+  const label = { bad: "HUNCHING DETECTED", adjust: "ADJUST POSTURE", good: "SITTING WELL" }[status];
+  s.stage = status === "good" ? "UPRIGHT" : "SLOUCHING";
+  return {
+    status, label, rep: false, view: "Side", score: sittingScore(neck, spine),
+    joints: [j("Neck", neck, 165, sh, "neck"), j("Spine", spine, 165, hip, "spine")],
+    segments: [[ear, sh], [sh, hip], [hip, knee]],
+  };
+}
+
+// Front view: works with hips out of frame (typical at a desk webcam).
+export const FRONT = {
+  shoulderTilt: { good: 5, adjust: 10 },   // ° from level
+  headTilt: { good: 8, adjust: 15 },       // ° ear line from level
+  neckHeight: { good: 88, adjust: 78 },    // % of calibrated upright height
+  calibMs: 2000,                           // sit tall this long to set the baseline
+};
+const tiltOf = (a, b) => { const t = Math.abs((Math.atan2(b[1] - a[1], b[0] - a[0]) * 180) / Math.PI); return Math.min(t, 180 - t); };
+const band = (v, { good, adjust }) => (v <= good ? "good" : v <= adjust ? "adjust" : "bad");
+
+function sittingFront(p, s, now) {
+  const lS = p(L.lSh), rS = p(L.rSh), nose = p(L.nose);
+  const shW = Math.max(1, Math.hypot(lS[0] - rS[0], lS[1] - rS[1]));
+  const shoulderTilt = tiltOf(lS, rS);
+  const headTilt = tiltOf(p(L.ear), p(L.rEar));
+  // nose height above the shoulder line, relative to shoulder width — this
+  // drops when the head sinks forward/down (slouching) and does not change
+  // with distance from the camera
+  const height = ((lS[1] + rS[1]) / 2 - nose[1]) / shW;
+
+  s.calib ||= [];
+  if (!s.calib.length) s.calibStart = now;
+  const segments = [[L.lSh, L.rSh], [L.ear, L.rEar]];
+  if (s.baseline == null && (now - s.calibStart < FRONT.calibMs || s.calib.length < 5)) {
+    s.calib.push(height);
+    s.stage = "CALIBRATING";
+    const pctDone = Math.min(99, Math.round(((now - s.calibStart) / FRONT.calibMs) * 100));
+    return {
+      status: "moving", label: `CALIBRATING ${pctDone}% — SIT TALL`, rep: false, view: "Front", score: 100, calibrating: true,
+      joints: [
+        { name: "Shoulder tilt", angle: shoulderTilt, unit: "°", max: 30, ideal: 0, good: [0, FRONT.shoulderTilt.good], at: L.rSh, status: null },
+        { name: "Head tilt", angle: headTilt, unit: "°", max: 30, ideal: 0, good: [0, FRONT.headTilt.good], at: L.rEar, status: null },
+      ],
+      segments,
+    };
+  }
+  if (s.baseline == null) {
+    const sorted = [...s.calib].sort((a, b) => a - b);
+    s.baseline = sorted[Math.floor(sorted.length * 0.6)];   // a bit above median: your tallest normal posture
+  }
+  const neckPct = Math.round((height / s.baseline) * 100);
+
+  const st = band(shoulderTilt, FRONT.shoulderTilt);
+  const ht = band(headTilt, FRONT.headTilt);
+  const nt = neckPct >= FRONT.neckHeight.good ? "good" : neckPct >= FRONT.neckHeight.adjust ? "adjust" : "bad";
+  const all = [nt, st, ht];
+  const status = all.includes("bad") ? "bad" : all.includes("adjust") ? "adjust" : "good";
+  let label = "SITTING WELL";
+  if (status !== "good") {
+    const worst = status;
+    label = nt === worst ? "SLOUCHING — LIFT YOUR HEAD" : st === worst ? "UNEVEN SHOULDERS" : "HEAD TILTED";
+    if (status === "adjust") label = `ADJUST — ${label.split(" — ")[0]}`;
+  }
+  s.stage = status === "good" ? "UPRIGHT" : "SLOUCHING";
+
+  const sNeck = Math.max(0, Math.min(100, 100 - Math.max(0, 100 - neckPct) * 3));
+  const sSh = Math.max(0, 100 - shoulderTilt * 5);
+  const sHead = Math.max(0, 100 - headTilt * 3);
+  const score = Math.round(sNeck * 0.5 + sSh * 0.25 + sHead * 0.25);
+
+  return {
+    status, label, rep: false, view: "Front", score,
+    joints: [
+      { name: "Neck height", angle: neckPct, unit: "%", max: 120, ideal: 100, good: [FRONT.neckHeight.good, 120], at: L.nose, status: nt },
+      { name: "Shoulder tilt", angle: shoulderTilt, unit: "°", max: 30, ideal: 0, good: [0, FRONT.shoulderTilt.good], at: L.rSh, status: st },
+      { name: "Head tilt", angle: headTilt, unit: "°", max: 30, ideal: 0, good: [0, FRONT.headTilt.good], at: L.rEar, status: ht },
+    ],
+    segments,
+  };
+}
 
 /** Stateful analyzer: feed it landmarks every frame. */
 export class PostureEngine {
@@ -312,6 +407,7 @@ export class PostureEngine {
    */
   process(landmarks, w, h, now = performance.now()) {
     const p = (i) => [landmarks[i].x * w, landmarks[i].y * h];
+    this.state.lm = landmarks;
     const r = HANDLERS[this.exerciseId](p, this.state, now);
     if (this.startedAt == null) this.startedAt = now;
 
