@@ -90,8 +90,6 @@ const STATUS_LABEL = { good: "GOOD POSTURE", adjust: "ADJUST SLIGHTLY", bad: "BA
 export const formScore = (angle, ideal = 90) => Math.max(0, 100 - Math.trunc(Math.abs(angle - ideal)));
 export const multiScore = (...pairs) =>
   Math.trunc(pairs.reduce((s, [a, i]) => s + formScore(a, i), 0) / pairs.length);
-export const sittingScore = (neck, spine) =>
-  Math.trunc((Math.max(0, 100 - Math.abs(neck - 165)) + Math.max(0, 100 - Math.abs(spine - 165))) / 2);
 
 // ── exercise catalogue (from launcher.py) ───────────────────────────────────
 // L = MediaPipe Pose landmark indices
@@ -289,28 +287,55 @@ const HANDLERS = {
     if (s.view !== "FRONT" && s.viewRatio > 1.1) s.view = "FRONT";
     else if (s.view !== "SIDE" && s.viewRatio < 0.7) s.view = "SIDE";
     else s.view ||= s.viewRatio >= 0.9 ? "FRONT" : "SIDE";
-    if (s.view !== prevView) { s.calib = []; s.baseline = null; }           // re-calibrate on every switch
+    // Keep a finished calibration when the user turns away and back, so a
+    // slouch on return is not learned as the new "upright".
+    if (s.view !== prevView && s.baseline == null) s.calib = [];
 
     return s.view === "FRONT" ? sittingFront(p, s, now) : sittingSide(p, s);
   },
 };
 
-// Side view: the original ear-shoulder-hip and shoulder-hip-knee angles.
+// Side view: neck angle and how far the torso leans from vertical (degrees).
+// If a desk hides the hips, the neck is judged against vertical instead.
+// Thresholds here and in FRONT are kept in sync with sitting.py.
+export const LEAN = {
+  forward: { good: 12, adjust: 22 },
+  back: { good: 25, adjust: 35 },          // a reclined chair back is fine
+};
+const MIN_VISIBILITY = 0.5;
+
 function sittingSide(p, s) {
   // use whichever side of the body is closer to the camera
-  const right = (s.lm?.[L.rSh]?.visibility ?? 0) > (s.lm?.[L.lSh]?.visibility ?? 0);
-  const ear = right ? L.rEar : L.ear, sh = right ? L.rSh : L.lSh, hip = right ? L.rHip : L.lHip, knee = right ? L.rKnee : L.lKnee;
-  const neck = calculateAngle(p(ear), p(sh), p(hip));
-  const spine = calculateAngle(p(sh), p(hip), p(knee));
-  const ns = classify(neck, "neck"), ss = classify(spine, "spine");
-  const status = ns === "bad" || ss === "bad" ? "bad" : ns === "adjust" || ss === "adjust" ? "adjust" : "good";
+  const vis = (i) => s.lm?.[i]?.visibility ?? 1;
+  const right = vis(L.rSh) > vis(L.lSh);
+  const ear = right ? L.rEar : L.ear, sh = right ? L.rSh : L.lSh, hip = right ? L.rHip : L.lHip;
+  const hipSeen = vis(hip) >= MIN_VISIBILITY;
+  const pSh = p(sh), pHip = hipSeen ? p(hip) : [pSh[0], pSh[1] + 100];
+
+  const neck = calculateAngle(p(ear), pSh, pHip);
+  const ns = classify(neck, "neck");
+  const sNeck = Math.max(0, 100 - Math.max(0, 165 - neck) * 2);
+  const joints = [{ ...j("Neck", neck, 165, sh, "neck"), status: ns }];
+  const segments = [[ear, sh]];
+  let status = ns, score = Math.round(sNeck);
+
+  if (hipSeen) {
+    // positive = leaning the way the face points
+    const facing = p(L.nose)[0] >= p(ear)[0] ? 1 : -1;
+    const lean = (Math.atan2((pSh[0] - pHip[0]) * facing, Math.max(1, pHip[1] - pSh[1])) * 180) / Math.PI;
+    const limits = lean >= 0 ? LEAN.forward : LEAN.back;
+    const amount = Math.abs(lean);
+    const ts = band(amount, limits);
+    const sTorso = Math.max(0, 100 - Math.max(0, amount - limits.good) * 4);
+    joints.push({ name: lean >= 0 ? "Lean forward" : "Lean back", angle: amount, unit: "°", max: 60, ideal: 0, good: [0, limits.good], at: hip, status: ts });
+    segments.push([sh, hip]);
+    status = [ns, ts].includes("bad") ? "bad" : [ns, ts].includes("adjust") ? "adjust" : "good";
+    score = Math.round((sNeck + sTorso) / 2);
+  }
+
   const label = { bad: "HUNCHING DETECTED", adjust: "ADJUST POSTURE", good: "SITTING WELL" }[status];
   s.stage = status === "good" ? "UPRIGHT" : "SLOUCHING";
-  return {
-    status, label, rep: false, view: "Side", score: sittingScore(neck, spine),
-    joints: [j("Neck", neck, 165, sh, "neck"), j("Spine", spine, 165, hip, "spine")],
-    segments: [[ear, sh], [sh, hip], [hip, knee]],
-  };
+  return { status, label, rep: false, view: "Side", score, joints, segments };
 }
 
 // Front view: works with hips out of frame (typical at a desk webcam).
