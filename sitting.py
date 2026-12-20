@@ -1,8 +1,9 @@
 """
 Desk posture analysis with automatic front/side view detection.
 
-Side view   — ear-shoulder-hip (neck) and shoulder-hip-knee (spine) angles,
-              measured on whichever side of the body faces the camera.
+Side view   — neck angle (ear-shoulder-hip) and how far the torso leans from
+              vertical, measured on whichever side faces the camera. If a desk
+              hides the hips, the neck is judged against vertical instead.
 Front view  — works with hips out of frame (typical desk webcam):
               * neck height: nose height above the shoulder line relative to
                 shoulder width, compared with a 2 s "sit tall" calibration
@@ -14,13 +15,17 @@ Pure Python (no OpenCV / MediaPipe imports) so it can be tested on its own.
 import math
 
 from angle_utils import calculate_angle
-from classifier import classify_posture, get_sitting_score
+from classifier import classify_posture
 
 # MediaPipe pose landmark indices
 NOSE, L_EAR, R_EAR = 0, 7, 8
 L_SH, R_SH = 11, 12
 L_HIP, R_HIP = 23, 24
-L_KNEE, R_KNEE = 25, 26
+
+# Side-view thresholds: torso lean from vertical, in degrees
+LEAN_FORWARD = {"good": 12, "adjust": 22}
+LEAN_BACK    = {"good": 25, "adjust": 35}   # a reclined chair back is fine
+MIN_VISIBILITY = 0.5
 
 # Front-view thresholds (kept in sync with web/js/engine.js)
 SHOULDER_TILT = {"good": 5, "adjust": 10}   # degrees from level
@@ -120,30 +125,47 @@ class SittingAnalyzer:
             self.view = "SIDE"
         elif self.view is None:
             self.view = "FRONT" if self.view_ratio >= INITIAL_SPLIT else "SIDE"
-        if self.view != prev:
+        # Keep a finished calibration when the user turns away and back, so a
+        # slouch on return is not learned as the new "upright".
+        if self.view != prev and self.baseline is None:
             self._recalibrate()
 
-    # ── side view: original neck / spine angles ──────────────────────────────
+    # ── side view: neck angle and torso lean ─────────────────────────────────
     def _side(self, lm, p):
         right = lm[R_SH].visibility > lm[L_SH].visibility
-        ear, sh, hip, knee = (R_EAR, R_SH, R_HIP, R_KNEE) if right \
-            else (L_EAR, L_SH, L_HIP, L_KNEE)
+        ear, sh, hip = (R_EAR, R_SH, R_HIP) if right else (L_EAR, L_SH, L_HIP)
+        hip_seen = lm[hip].visibility >= MIN_VISIBILITY
+        p_sh = p(sh)
+        p_hip = p(hip) if hip_seen else (p_sh[0], p_sh[1] + 100)
 
-        neck = calculate_angle(p(ear), p(sh), p(hip))
-        spine = calculate_angle(p(sh), p(hip), p(knee))
+        neck = round(float(calculate_angle(p(ear), p_sh, p_hip)), 1)
         ns = _status_of(classify_posture(neck, "neck")[0])
-        ss = _status_of(classify_posture(spine, "spine")[0])
-        status = _worst(ns, ss)
+        s_neck = max(0, 100 - max(0, 165 - neck) * 2)
+        metrics = [("NECK", neck, "", ns, "140-180")]
+        segments = [(ear, sh, ns)]
+        anchors = [(sh, f"{neck:.0f}")]
+        status, score = ns, round(s_neck)
+
+        if hip_seen:
+            # positive = leaning the way the face points
+            facing = 1 if p(NOSE)[0] >= p(ear)[0] else -1
+            lean = math.degrees(math.atan2((p_sh[0] - p_hip[0]) * facing,
+                                           max(1.0, p_hip[1] - p_sh[1])))
+            limits = LEAN_FORWARD if lean >= 0 else LEAN_BACK
+            amount = round(abs(lean), 1)
+            ts = _band(amount, limits)
+            s_torso = max(0, 100 - max(0, amount - limits["good"]) * 4)
+            name = "LEAN FORWARD" if lean >= 0 else "LEAN BACK"
+            metrics.append((name, amount, " deg", ts, f"<= {limits['good']}"))
+            segments.append((sh, hip, ts))
+            anchors.append((hip, f"{amount:.0f}"))
+            status = _worst(ns, ts)
+            score = round((s_neck + s_torso) / 2)
+
         label = {"bad": "HUNCHING DETECTED", "adjust": "ADJUST POSTURE",
                  "good": "SITTING WELL"}[status]
-        return {
-            "view": "SIDE", "status": status, "label": label,
-            "score": get_sitting_score(neck, spine),
-            "metrics": [("NECK", neck, "", ns, "140-180"),
-                        ("SPINE", spine, "", ss, "150-180")],
-            "segments": [(ear, sh, ns), (sh, hip, ss), (hip, knee, ss)],
-            "anchors": [(sh, f"{neck:.0f}"), (hip, f"{spine:.0f}")],
-        }
+        return {"view": "SIDE", "status": status, "label": label, "score": score,
+                "metrics": metrics, "segments": segments, "anchors": anchors}
 
     # ── front view: neck height, shoulder tilt, head tilt ────────────────────
     def _front(self, p, now):

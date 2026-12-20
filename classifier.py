@@ -232,14 +232,3 @@ def get_multi_joint_score(*angle_ideal_pairs):
     """
     scores = [get_form_score(angle, ideal) for angle, ideal in angle_ideal_pairs]
     return int(sum(scores) / len(scores))
-
-
-def get_sitting_score(neck_angle, spine_angle):
-    """
-    Combines neck and spine angles into one
-    overall sitting posture score out of 100.
-    """
-    neck_score  = max(0, 100 - abs(neck_angle  - 165))
-    spine_score = max(0, 100 - abs(spine_angle - 165))
-    overall = int((neck_score + spine_score) / 2)
-    return overall

@@ -229,7 +229,17 @@ class ExerciseLauncher(tk.Tk):
             cursor="hand2",
             command=self._launch
         )
-        self.start_btn.pack(fill="x")
+        self.start_btn.pack(side="left", fill="x", expand=True)
+
+        # desk mode only: menu bar reminder with corner popups (macOS)
+        self.bg_btn = tk.Button(
+            btn_frame, text="RUN IN BACKGROUND",
+            font=self.f_btn,
+            bg=WARN, fg=BG, activebackground=WARN, activeforeground=BG,
+            relief="flat", bd=0, padx=24, pady=12,
+            cursor="hand2",
+            command=self._launch_background
+        )
 
         # keyboard shortcut
         self.bind("<Return>", lambda e: self._launch())
@@ -342,6 +352,14 @@ class ExerciseLauncher(tk.Tk):
         # update start button colour
         self.start_btn.configure(bg=acc, activebackground=acc)
 
+        if idx == 10 and sys.platform == "darwin":
+            self.start_btn.configure(text="▶  START", padx=8)
+            self.bg_btn.configure(padx=8)
+            self.bg_btn.pack(side="left", fill="x", expand=True, padx=(8, 0))
+        else:
+            self.start_btn.configure(text="▶  START ANALYZER", padx=24)
+            self.bg_btn.pack_forget()
+
     def _navigate(self, delta):
         total  = len(self.card_frames)   # 11
         cur    = self.selected_idx.get()
@@ -364,6 +382,12 @@ class ExerciseLauncher(tk.Tk):
 
         self.destroy()
         subprocess.run(cmd)
+
+    def _launch_background(self):
+        script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "reminder.py")
+        self.destroy()
+        # its own session, so it keeps running after the launcher exits
+        subprocess.Popen([sys.executable, script], start_new_session=True)
 
 
 # ── entry point ───────────────────────────────────────────────────────────────
