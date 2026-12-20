@@ -91,8 +91,8 @@ SITTING = {
     "name":    "SITTING MODE",
     "emoji":   "🪑",
     "muscles": "Posture Monitoring",
-    "joints":  "Neck + Spine",
-    "tip":     "Face sideways to the camera",
+    "joints":  "Neck + Shoulders + Spine",
+    "tip":     "Face the camera or sit side-on",
 }
 
 # ── colour palette ────────────────────────────────────────────────────────────

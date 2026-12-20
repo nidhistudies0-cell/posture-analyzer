@@ -3,7 +3,8 @@ import cv2
 import mediapipe as mp
 import time
 from angle_utils import calculate_angle
-from classifier import classify_posture, get_form_score, get_multi_joint_score, get_sitting_score
+from classifier import classify_posture, get_form_score, get_multi_joint_score
+from sitting import SittingAnalyzer
 
 mp_pose = mp.solutions.pose
 mp_draw = mp.solutions.drawing_utils
@@ -39,6 +40,15 @@ stage        = None
 mode         = _args.mode
 exercise_idx = GYM_EXERCISES.index(_args.exercise) if _args.mode == "GYM" else 0
 hunch_start  = None
+sitting      = SittingAnalyzer()
+
+# BGR colours per posture status
+STATUS_BGR = {
+    "good":        (0, 200, 0),
+    "adjust":      (0, 165, 255),
+    "bad":         (0, 0, 255),
+    "calibrating": (237, 140, 51),
+}
 plank_start  = None
 
 
@@ -510,30 +520,12 @@ with mp_pose.Pose(min_detection_confidence=0.6,
             #   SITTING MODE
             # ════════════════════════════════════════════════════════════════
             elif mode == "SITTING":
-                l_ear      = get_coords(lm, 7,  w, h)
-                l_shoulder = get_coords(lm, 11, w, h)
-                l_hip      = get_coords(lm, 23, w, h)
-                l_knee     = get_coords(lm, 25, w, h)
+                r = sitting.update(lm, w, h, time.time())
+                status = r["status"]
+                overall_color = STATUS_BGR[status]
 
-                neck_angle  = calculate_angle(l_ear,      l_shoulder, l_hip)
-                spine_angle = calculate_angle(l_shoulder, l_hip,      l_knee)
-
-                neck_label,  neck_color  = classify_posture(neck_angle,  "neck")
-                spine_label, spine_color = classify_posture(spine_angle, "spine")
-
-                sitting_score = get_sitting_score(neck_angle, spine_angle)
-
-                if "BAD" in neck_label or "BAD" in spine_label:
-                    overall_label = "HUNCHING DETECTED"
-                    overall_color = (0, 0, 255)
-                elif "ADJUST" in neck_label or "ADJUST" in spine_label:
-                    overall_label = "ADJUST POSTURE"
-                    overall_color = (0, 165, 255)
-                else:
-                    overall_label = "SITTING WELL"
-                    overall_color = (0, 200, 0)
-
-                if "BAD" in neck_label or "BAD" in spine_label:
+                # sustained bad posture alert
+                if status == "bad":
                     if hunch_start is None:
                         hunch_start = time.time()
                     elif time.time() - hunch_start > 5:
@@ -543,42 +535,48 @@ with mp_pose.Pose(min_detection_confidence=0.6,
                 else:
                     hunch_start = None
 
-                cv2.line(frame, l_ear,      l_shoulder, neck_color,  2)
-                cv2.line(frame, l_shoulder, l_hip,      spine_color, 2)
-                cv2.line(frame, l_hip,      l_knee,     spine_color, 2)
+                for a, b, seg_status in r["segments"]:
+                    cv2.line(frame, get_coords(lm, a, w, h), get_coords(lm, b, w, h),
+                             STATUS_BGR[seg_status or "calibrating"], 3)
+                for idx, text in r["anchors"]:
+                    cv2.putText(frame, text, get_coords(lm, idx, w, h),
+                                cv2.FONT_HERSHEY_SIMPLEX, 0.55, (255, 255, 0), 2)
 
-                cv2.putText(frame, f"{neck_angle}",
-                            l_shoulder, cv2.FONT_HERSHEY_SIMPLEX,
-                            0.55, (255, 255, 0), 2)
-                cv2.putText(frame, f"{spine_angle}",
-                            l_hip, cv2.FONT_HERSHEY_SIMPLEX,
-                            0.55, (255, 255, 0), 2)
-
-                cv2.rectangle(frame, (0, 0), (320, 290), (0, 0, 0), -1)
-                cv2.putText(frame, "MODE: SITTING",
+                panel_h = 150 + len(r["metrics"]) * 35 + 80
+                cv2.rectangle(frame, (0, 0), (360, panel_h), (0, 0, 0), -1)
+                cv2.putText(frame, f"MODE: SITTING - {r['view']} VIEW",
                             (10, 35), cv2.FONT_HERSHEY_SIMPLEX,
-                            0.7, (0, 255, 255), 2)
-                cv2.putText(frame, f"STATUS: {overall_label}",
+                            0.65, (0, 255, 255), 2)
+                cv2.putText(frame, f"STATUS: {r['label']}",
                             (10, 75), cv2.FONT_HERSHEY_SIMPLEX,
-                            0.6, overall_color, 2)
-                cv2.putText(frame, f"NECK:  {neck_angle}  {neck_label}",
-                            (10, 115), cv2.FONT_HERSHEY_SIMPLEX,
-                            0.55, neck_color, 2)
-                cv2.putText(frame, f"SPINE: {spine_angle}  {spine_label}",
-                            (10, 150), cv2.FONT_HERSHEY_SIMPLEX,
-                            0.55, spine_color, 2)
-                cv2.putText(frame, f"SCORE: {sitting_score}/100",
-                            (10, 190), cv2.FONT_HERSHEY_SIMPLEX,
-                            0.65, (0, 255, 128), 2)
+                            0.55, overall_color, 2)
 
-                bar_w = int((sitting_score / 100) * 300)
-                cv2.rectangle(frame, (10, 205), (310, 220), (50, 50, 50), -1)
-                bar_color = (0, 255, 0) if sitting_score >= 70 else \
-                            (0, 165, 255) if sitting_score >= 40 else (0, 0, 255)
-                cv2.rectangle(frame, (10, 205), (10 + bar_w, 220), bar_color, -1)
+                y = 115
+                for name, value, unit, m_status, target in r["metrics"]:
+                    cv2.putText(frame, f"{name}: {value}{unit}  ({target})",
+                                (10, y), cv2.FONT_HERSHEY_SIMPLEX,
+                                0.52, STATUS_BGR[m_status or "calibrating"], 2)
+                    y += 35
 
-                cv2.putText(frame, "Tip: face sideways to camera",
-                            (10, 255), cv2.FONT_HERSHEY_SIMPLEX,
+                if r["score"] is not None:
+                    score = r["score"]
+                    cv2.putText(frame, f"SCORE: {score}/100",
+                                (10, y + 5), cv2.FONT_HERSHEY_SIMPLEX,
+                                0.65, (0, 255, 128), 2)
+                    bar_w = int((score / 100) * 300)
+                    cv2.rectangle(frame, (10, y + 20), (310, y + 35), (50, 50, 50), -1)
+                    bar_color = (0, 255, 0) if score >= 70 else \
+                                (0, 165, 255) if score >= 40 else (0, 0, 255)
+                    cv2.rectangle(frame, (10, y + 20), (10 + bar_w, y + 35), bar_color, -1)
+                else:
+                    cv2.putText(frame, "Sit up tall for a moment...",
+                                (10, y + 5), cv2.FONT_HERSHEY_SIMPLEX,
+                                0.55, (255, 200, 120), 2)
+
+                tip = "R: recalibrate" if r["view"] == "FRONT" \
+                    else "Tip: face the camera or sit side-on"
+                cv2.putText(frame, tip,
+                            (10, y + 65), cv2.FONT_HERSHEY_SIMPLEX,
                             0.5, (180, 180, 180), 1)
 
         # ── bottom bar: controls ─────────────────────────────────────────────
@@ -597,6 +595,7 @@ with mp_pose.Pose(min_detection_confidence=0.6,
             if mode == "GYM":
                 mode = "SITTING"
                 hunch_start = None
+                sitting.reset()
             else:
                 mode = "GYM"
                 bad_start = None
@@ -622,6 +621,10 @@ with mp_pose.Pose(min_detection_confidence=0.6,
             reps = 0
             stage = None
             plank_start = None
+
+        elif key == ord('r') and mode == "SITTING":
+            sitting.reset()
+            hunch_start = None
 
     cap.release()
     cv2.destroyAllWindows()
